@@ -1,6 +1,6 @@
 # Maintainer: Knuddel823 <161348170+Knuddel823@users.noreply.github.com>
 pkgname=twofauth-client
-pkgver=0.1.7
+pkgver=0.1.8
 pkgrel=0
 pkgdesc="Unofficial native Linux client for 2FAuth"
 url="https://github.com/Knuddel823/twofauth-client"
@@ -70,5 +70,5 @@ package() {
 	done
 }
 sha512sums="
-94df994dfad541a7c099a9684e5350317f8d28270946c5a9ae83ba6bbc1de6bbfb514d04f21c4f675d5a964994d7bffa4c495e7acf0c23269edb343082ee9882  twofauth-client-0.1.7.tar.gz
+56caa0bf0e96078b76d423ba450e5f53f467415140c265d5daa1799decec8899e8668a3d507709422ea0edf95ba6ab47ed46dae4c5901f5ba5f8066a4d516363  twofauth-client-0.1.8.tar.gz
 "

@@ -53,7 +53,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/Knuddel823/twofauth-client.git
-        tag: v0.1.7
-        commit: 56cb47641090e4241996289d1eea93d29ec4e458
+        tag: v0.1.8
+        commit: 75265dc559f5b6fd1edafaf330483253b81f8ac7
 
       - cargo-sources.json
