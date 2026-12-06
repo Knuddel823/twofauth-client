@@ -61,6 +61,12 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.1.9" date="2026-12-06">
+      <description>
+        <p>The account list can be refreshed and shows clear loading, error and empty states, invalid credentials lead directly to the settings, a failed refresh keeps the displayed accounts, keyboard shortcuts were added together with an overview, and the code dialog adapts to small mobile screens.</p>
+        <p xml:lang="de">Die Kontoliste lässt sich aktualisieren und zeigt eindeutige Lade-, Fehler- und Leerzustände, ungültige Zugangsdaten führen direkt zu den Einstellungen, bei einer fehlgeschlagenen Aktualisierung bleiben die angezeigten Konten erhalten, Tastenkürzel samt Übersicht wurden ergänzt, und der Code-Dialog passt sich kleinen Mobilbildschirmen an.</p>
+      </description>
+    </release>
     <release version="0.1.8" date="2026-12-06">
       <description>
         <p>Added Steam Guard support, HOTP codes are now generated only on request with the counter synchronized from the server, copied codes are cleared from the clipboard after 30 seconds, resetting the connection asks for confirmation, and loading accounts and icons is faster and more reliable.</p>
