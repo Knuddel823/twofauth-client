@@ -61,6 +61,12 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.1.8" date="2026-12-06">
+      <description>
+        <p>Added Steam Guard support, HOTP codes are now generated only on request with the counter synchronized from the server, copied codes are cleared from the clipboard after 30 seconds, resetting the connection asks for confirmation, and loading accounts and icons is faster and more reliable.</p>
+        <p xml:lang="de">Unterstützung für Steam Guard ergänzt, HOTP-Codes werden nur noch auf Anforderung erzeugt und der Zählerstand vom Server übernommen, kopierte Codes werden nach 30 Sekunden aus der Zwischenablage entfernt, das Zurücksetzen der Verbindung muss bestätigt werden, und Konten und Symbole laden schneller und zuverlässiger.</p>
+      </description>
+    </release>
     <release version="0.1.7" date="2026-09-25">
       <description>
         <p>Improved mobile support for small touch displays, added back navigation to account and settings windows, updated application icons and mobile desktop integration, and added postmarketOS/Alpine packaging support.</p>

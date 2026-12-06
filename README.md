@@ -164,7 +164,7 @@ For the current release:
 
     git clone https://github.com/Knuddel823/twofauth-client.git
     cd twofauth-client
-    git checkout v0.1.7
+    git checkout v0.1.8
     ./scripts/install.sh
 
 The installer builds TwoFAuth Client and installs the application below `/usr/local`.

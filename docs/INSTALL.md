@@ -10,9 +10,9 @@ The application connects to an existing self-hosted 2FAuth instance and stores t
 
 Current version:
 
-    0.1.7
+    0.1.8
 
-These instructions refer to version `v0.1.7`.
+These instructions refer to version `v0.1.8`.
 
 > **Important**
 >
@@ -43,7 +43,7 @@ If the Rust version provided by the distribution is too old, install a current R
 
     git clone https://github.com/Knuddel823/twofauth-client.git
     cd twofauth-client
-    git checkout v0.1.7
+    git checkout v0.1.8
 
 ### Build
 
@@ -121,12 +121,12 @@ Install Flatpak Builder:
 
 ### Clone the repository
 
-The Flatpak packaging file was updated after the immutable `v0.1.7` source tag, so use the current `main` branch:
+The Flatpak packaging file was updated after the immutable `v0.1.8` source tag, so use the current `main` branch:
 
     git clone https://github.com/Knuddel823/twofauth-client.git
     cd twofauth-client
 
-The manifest itself references the immutable `v0.1.7` release source.
+The manifest itself references the immutable `v0.1.8` release source.
 
 ### Build and install
 
@@ -187,12 +187,12 @@ The user normally also needs to be a member of the `abuild` group.
 
 ### Clone the repository
 
-The postmarketOS packaging file was added after the immutable `v0.1.7` source tag, so use the current `main` branch:
+The postmarketOS packaging file was updated after the immutable `v0.1.8` source tag, so use the current `main` branch:
 
     git clone https://github.com/Knuddel823/twofauth-client.git
     cd twofauth-client
 
-The `APKBUILD` itself downloads the official `v0.1.7` release archive.
+The `APKBUILD` itself downloads the official `v0.1.8` release archive.
 
 ### Prepare the build directory
 
@@ -214,8 +214,8 @@ The `APKBUILD` itself downloads the official `v0.1.7` release archive.
 
 The build creates the main application package and a separate language package:
 
-    twofauth-client-0.1.7-r0.apk
-    twofauth-client-lang-0.1.7-r0.apk
+    twofauth-client-0.1.8-r0.apk
+    twofauth-client-lang-0.1.8-r0.apk
 
 The exact output directory depends on the local `abuild` configuration and architecture.
 
@@ -257,7 +257,7 @@ Clone the release source:
 
     git clone https://github.com/Knuddel823/twofauth-client.git
     cd twofauth-client
-    git checkout v0.1.7
+    git checkout v0.1.8
 
 Build:
 
