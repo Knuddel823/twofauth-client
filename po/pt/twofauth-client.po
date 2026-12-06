@@ -198,3 +198,9 @@ msgstr "Gerar novo código"
 
 msgid "Copied – clears in 30 s"
 msgstr "Copiado – limpo em 30 s"
+
+msgid "Refresh"
+msgstr "Atualizar"
+
+msgid "Try again"
+msgstr "Tentar novamente"

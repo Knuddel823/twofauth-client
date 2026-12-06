@@ -29,6 +29,7 @@ read-oriented desktop client for existing 2FAuth installations.
 - Securely store the PAT in the operating system keyring
 - Display existing 2FAuth accounts
 - Search accounts
+- Refresh the account list without restarting the application
 - Display TOTP codes
 - Support HOTP accounts (codes are generated on request only)
 - Support Steam Guard (steamtotp) accounts
@@ -47,6 +48,15 @@ read-oriented desktop client for existing 2FAuth installations.
 - Built-in help for creating a Personal Access Token
 - English, German, French, Spanish and Portuguese interface
 - Native GTK4/libadwaita user interface
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+F` | Search accounts |
+| `F5` / `Ctrl+R` | Refresh the account list |
+| `Ctrl+C` | Copy the code (in the code dialog) |
+| `Esc` | Close the code dialog |
 
 ## Read-oriented by design
 
@@ -288,7 +298,7 @@ left untouched.
 Possible future improvements include:
 
 - Snap packaging
-- GitHub Actions for automated builds
+- automated release builds (Debian package and Flatpak) with GitHub Actions
 - shared Rust core for multiple platforms
 - Windows desktop client
 - additional translations

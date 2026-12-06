@@ -47,6 +47,90 @@ struct OtpSyncState {
     period_index: u64,
 }
 
+/// Widgets and state of the main window that are needed to (re)load accounts.
+#[derive(Clone)]
+struct MainView {
+    accounts: Rc<RefCell<Vec<TwoFAccount>>>,
+    groups: Rc<RefCell<Vec<TwoFGroup>>>,
+    ui_state: Rc<RefCell<UiState>>,
+    /// Set once the connection is established; shared by all requests of this window.
+    client: Rc<RefCell<Option<Arc<TwoFAuthClient>>>>,
+    account_list: gtk::ListBox,
+    search: gtk::SearchEntry,
+    status: gtk::Label,
+    retry_button: gtk::Button,
+    refresh_button: gtk::Button,
+    loading: Rc<Cell<bool>>,
+}
+
+impl MainView {
+    /// Loads the connection, accounts and groups from the server.
+    ///
+    /// Already displayed accounts stay visible while loading. If loading
+    /// fails, an error and a retry button are shown.
+    fn reload(&self) {
+        if self.loading.replace(true) {
+            return;
+        }
+
+        self.refresh_button.set_sensitive(false);
+        self.retry_button.set_visible(false);
+
+        self.status.remove_css_class("error");
+        self.status.set_text(&tr("Loading accounts..."));
+        self.status.set_visible(true);
+
+        let view = self.clone();
+
+        glib::spawn_future_local(async move {
+            match load_accounts().await {
+                Ok(loaded) => {
+                    *view.accounts.borrow_mut() = loaded.accounts;
+
+                    *view.groups.borrow_mut() = loaded
+                        .groups
+                        .into_iter()
+                        .filter(|group| group.id != 0)
+                        .collect();
+
+                    *view.client.borrow_mut() = Some(loaded.client);
+
+                    view.status.set_visible(false);
+                    view.rebuild();
+                }
+
+                Err(error) => {
+                    let details = error.map(|error| error.message()).unwrap_or_default();
+
+                    view.status
+                        .set_text(&with_details(&tr("Could not load accounts"), &details));
+                    view.status.add_css_class("error");
+                    view.retry_button.set_visible(true);
+                }
+            }
+
+            view.loading.set(false);
+            view.refresh_button.set_sensitive(true);
+        });
+    }
+
+    /// Rebuilds the account list using the current search text.
+    fn rebuild(&self) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+
+        rebuild_account_list(
+            &self.account_list,
+            &self.accounts.borrow(),
+            &self.groups.borrow(),
+            &self.search.text(),
+            &self.ui_state,
+            &client,
+        );
+    }
+}
+
 pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     let header = adw::HeaderBar::new();
 
@@ -54,10 +138,16 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     title.add_css_class("title");
     header.set_title_widget(Some(&title));
 
+    let refresh_button = gtk::Button::from_icon_name("view-refresh-symbolic");
+    refresh_button.set_tooltip_text(Some(&tr("Refresh")));
+    refresh_button.set_action_name(Some("win.refresh"));
+    header.pack_start(&refresh_button);
+
     let menu_button = gtk::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
 
     let menu = gtk::gio::Menu::new();
+    menu.append(Some(&tr("Refresh")), Some("win.refresh"));
     menu.append(Some(&tr("Settings")), Some("app.settings"));
     menu.append(Some(&tr("About TwoFAuth Client")), Some("win.about"));
 
@@ -70,12 +160,15 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     let status = gtk::Label::new(Some(&tr("Loading accounts...")));
     status.set_margin_top(24);
-    status.set_margin_bottom(24);
     status.set_halign(gtk::Align::Start);
     status.set_xalign(0.0);
     status.set_wrap(true);
     status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     status.set_max_width_chars(50);
+
+    let retry_button = gtk::Button::with_label(&tr("Try again"));
+    retry_button.set_halign(gtk::Align::Start);
+    retry_button.set_visible(false);
 
     let account_list = gtk::ListBox::new();
     account_list.set_selection_mode(gtk::SelectionMode::Single);
@@ -93,6 +186,7 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     content.append(&search);
     content.append(&status);
+    content.append(&retry_button);
     content.append(&scrolled);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -107,6 +201,19 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
         .content(&root)
         .build();
 
+    let view = MainView {
+        accounts: Rc::new(RefCell::new(Vec::new())),
+        groups: Rc::new(RefCell::new(Vec::new())),
+        ui_state: Rc::new(RefCell::new(load_ui_state().unwrap_or_default())),
+        client: Rc::new(RefCell::new(None)),
+        account_list: account_list.clone(),
+        search: search.clone(),
+        status,
+        retry_button: retry_button.clone(),
+        refresh_button,
+        loading: Rc::new(Cell::new(false)),
+    };
+
     let about_action = gtk::gio::SimpleAction::new("about", None);
 
     {
@@ -119,41 +226,51 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     window.add_action(&about_action);
 
-    let accounts: Rc<RefCell<Vec<TwoFAccount>>> = Rc::new(RefCell::new(Vec::new()));
-
-    let groups: Rc<RefCell<Vec<TwoFGroup>>> = Rc::new(RefCell::new(Vec::new()));
-
-    let ui_state: Rc<RefCell<UiState>> = Rc::new(RefCell::new(load_ui_state().unwrap_or_default()));
-
-    // Set once the connection is established; shared by all requests of this window.
-    let client: Rc<RefCell<Option<Arc<TwoFAuthClient>>>> = Rc::new(RefCell::new(None));
+    let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
 
     {
-        let accounts = Rc::clone(&accounts);
-        let groups = Rc::clone(&groups);
-        let ui_state = Rc::clone(&ui_state);
-        let client = Rc::clone(&client);
-        let account_list = account_list.clone();
+        let view = view.clone();
 
-        search.connect_search_changed(move |search| {
-            let Some(client) = client.borrow().clone() else {
-                return;
-            };
+        refresh_action.connect_activate(move |_, _| {
+            view.reload();
+        });
+    }
 
-            rebuild_account_list(
-                &account_list,
-                &accounts.borrow(),
-                &groups.borrow(),
-                &search.text(),
-                &ui_state,
-                &client,
-            );
+    window.add_action(&refresh_action);
+
+    let search_action = gtk::gio::SimpleAction::new("search", None);
+
+    {
+        let search = search.clone();
+
+        search_action.connect_activate(move |_, _| {
+            search.grab_focus();
+        });
+    }
+
+    window.add_action(&search_action);
+
+    app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
+    app.set_accels_for_action("win.search", &["<Control>f"]);
+
+    {
+        let view = view.clone();
+
+        retry_button.connect_clicked(move |_| {
+            view.reload();
         });
     }
 
     {
-        let accounts = Rc::clone(&accounts);
-        let client = Rc::clone(&client);
+        let view = view.clone();
+
+        search.connect_search_changed(move |_| {
+            view.rebuild();
+        });
+    }
+
+    {
+        let view = view.clone();
         let window = window.clone();
 
         account_list.connect_row_activated(move |_list, row| {
@@ -161,65 +278,24 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
                 return;
             };
 
-            let Some(client) = client.borrow().clone() else {
+            let Some(client) = view.client.borrow().clone() else {
                 return;
             };
 
-            let account = accounts
+            let account = view
+                .accounts
                 .borrow()
                 .iter()
                 .find(|account| account.id == account_id)
                 .cloned();
 
             if let Some(account) = account {
-                show_otp_dialog(&window, account, client, Rc::clone(&accounts));
+                show_otp_dialog(&window, account, client, Rc::clone(&view.accounts));
             }
         });
     }
 
-    {
-        let accounts = Rc::clone(&accounts);
-        let groups = Rc::clone(&groups);
-        let ui_state = Rc::clone(&ui_state);
-        let client = Rc::clone(&client);
-        let account_list = account_list.clone();
-        let status = status.clone();
-
-        glib::spawn_future_local(async move {
-            match load_accounts().await {
-                Ok(loaded) => {
-                    *accounts.borrow_mut() = loaded.accounts;
-
-                    *groups.borrow_mut() = loaded
-                        .groups
-                        .into_iter()
-                        .filter(|group| group.id != 0)
-                        .collect();
-
-                    *client.borrow_mut() = Some(Arc::clone(&loaded.client));
-
-                    status.remove_css_class("error");
-                    status.set_visible(false);
-
-                    rebuild_account_list(
-                        &account_list,
-                        &accounts.borrow(),
-                        &groups.borrow(),
-                        "",
-                        &ui_state,
-                        &loaded.client,
-                    );
-                }
-
-                Err(error) => {
-                    let details = error.map(|error| error.message()).unwrap_or_default();
-
-                    status.set_text(&with_details(&tr("Could not load accounts"), &details));
-                    status.add_css_class("error");
-                }
-            }
-        });
-    }
+    view.reload();
 
     window
 }
@@ -876,6 +952,8 @@ fn show_otp_dialog(
         });
     }
 
+    add_otp_dialog_shortcuts(&dialog, &copy_button);
+
     if !is_totp {
         view.refresh_counter();
     }
@@ -946,6 +1024,44 @@ fn show_otp_dialog(
     }
 
     dialog.present();
+}
+
+/// Escape closes the dialog, Ctrl+C copies the current code.
+///
+/// Ctrl+C is only handled here if no focused widget (e.g. a text selection
+/// in the code label) handles it first.
+fn add_otp_dialog_shortcuts(dialog: &adw::Window, copy_button: &gtk::Button) {
+    let controller = gtk::ShortcutController::new();
+
+    {
+        let dialog = dialog.clone();
+
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                dialog.close();
+                glib::Propagation::Stop
+            })),
+        ));
+    }
+
+    {
+        let copy_button = copy_button.clone();
+
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>c"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if !copy_button.is_sensitive() {
+                    return glib::Propagation::Proceed;
+                }
+
+                copy_button.emit_clicked();
+                glib::Propagation::Stop
+            })),
+        ));
+    }
+
+    dialog.add_controller(controller);
 }
 
 fn is_time_based(otp_type: &str) -> bool {

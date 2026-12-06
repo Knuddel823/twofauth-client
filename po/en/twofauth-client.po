@@ -211,3 +211,9 @@ msgstr "Generate new code"
 
 msgid "Copied – clears in 30 s"
 msgstr "Copied – clears in 30 s"
+
+msgid "Refresh"
+msgstr "Refresh"
+
+msgid "Try again"
+msgstr "Try again"
