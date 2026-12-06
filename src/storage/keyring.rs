@@ -44,7 +44,10 @@ mod tests {
     const TEST_TOKEN_NAME: &str = "api-token-test";
     const TEST_TOKEN: &str = "twofauth-client-keyring-test";
 
+    // Requires a running Secret Service, which is usually unavailable in
+    // build environments. Run explicitly with `cargo test -- --ignored`.
     #[test]
+    #[ignore = "requires a running Secret Service / system keyring"]
     fn keyring_roundtrip() {
         let entry = credential_entry(TEST_SERVICE_NAME, TEST_TOKEN_NAME)
             .expect("Could not open test keyring entry");

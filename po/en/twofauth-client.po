@@ -199,3 +199,9 @@ msgstr "The response from the 2FAuth server could not be processed."
 #: src/ui/main_window.rs
 msgid "Back"
 msgstr "Back"
+
+msgid "Reset connection?"
+msgstr "Reset connection?"
+
+msgid "This removes the server address and the stored access token from this device. Your accounts on the 2FAuth server are not affected."
+msgstr "This removes the server address and the stored access token from this device. Your accounts on the 2FAuth server are not affected."

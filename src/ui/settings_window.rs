@@ -369,27 +369,55 @@ pub fn build_settings_window(
         let window = window.clone();
 
         reset_button.connect_clicked(move |_| {
-            let config_result = delete_config();
-            let token_result = delete_token();
+            let dialog = adw::AlertDialog::new(
+                Some(&tr("Reset connection?")),
+                Some(&tr(
+                    "This removes the server address and the stored access token from this device. Your accounts on the 2FAuth server are not affected.",
+                )),
+            );
 
-            if let Err(error) = config_result {
-                eprintln!("Could not delete config: {error}");
-            }
+            dialog.add_responses(&[
+                ("cancel", &tr("Cancel")),
+                ("reset", &tr("Reset connection")),
+            ]);
+            dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
 
-            if let Err(error) = token_result {
-                eprintln!("Could not delete token: {error}");
-            }
+            let app = app.clone();
+            let parent = parent.clone();
+            let window_for_reset = window.clone();
 
-            window.close();
-            parent.close();
+            dialog.connect_response(Some("reset"), move |_, _| {
+                reset_connection(&app, &parent, &window_for_reset);
+            });
 
-            let setup = crate::ui::setup_window::build_setup_window(&app);
-
-            setup.present();
+            dialog.present(Some(&window));
         });
     }
 
     window
+}
+
+fn reset_connection(
+    app: &adw::Application,
+    parent: &adw::ApplicationWindow,
+    window: &adw::ApplicationWindow,
+) {
+    if let Err(error) = delete_config() {
+        eprintln!("Could not delete config: {error}");
+    }
+
+    if let Err(error) = delete_token() {
+        eprintln!("Could not delete token: {error}");
+    }
+
+    window.close();
+    parent.close();
+
+    let setup = crate::ui::setup_window::build_setup_window(app);
+
+    setup.present();
 }
 
 fn show_token_help(parent: &adw::ApplicationWindow) {

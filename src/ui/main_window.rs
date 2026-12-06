@@ -527,7 +527,7 @@ fn build_account_row(account: &TwoFAccount) -> gtk::ListBoxRow {
 fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
     let otp_type = account.otp_type.to_lowercase();
 
-    let is_totp = otp_type == "totp";
+    let is_totp = is_time_based(&otp_type);
 
     let digits = account.digits.max(1);
 
@@ -892,6 +892,10 @@ fn request_otp(
     });
 }
 
+fn is_time_based(otp_type: &str) -> bool {
+    matches!(otp_type, "totp" | "steamtotp")
+}
+
 fn format_otp(code: &str, digits: u32) -> String {
     if !code.chars().all(|character| character.is_ascii_digit()) {
         return code.to_string();
@@ -946,4 +950,20 @@ fn show_about_dialog(parent: &adw::ApplicationWindow) {
     );
 
     dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_and_steam_totp_are_time_based() {
+        assert!(is_time_based("totp"));
+        assert!(is_time_based("steamtotp"));
+    }
+
+    #[test]
+    fn hotp_is_not_time_based() {
+        assert!(!is_time_based("hotp"));
+    }
 }
