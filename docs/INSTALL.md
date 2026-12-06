@@ -225,7 +225,7 @@ A typical aarch64 location is:
 
 ### Tested platform
 
-Version 0.1.7 has been successfully built and tested on:
+Version 0.1.8 has been successfully built and tested on:
 
     postmarketOS edge
     aarch64
