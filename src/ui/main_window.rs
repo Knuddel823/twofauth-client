@@ -18,6 +18,14 @@ use crate::ui::clipboard::copy_secret;
 use crate::ui::connection::with_details;
 use crate::ui::icon_loader::load_account_icon;
 
+/// Keyboard shortcuts (GTK accelerator syntax).
+const SHORTCUT_SEARCH: &str = "<Control>f";
+const SHORTCUT_REFRESH: &str = "F5";
+const SHORTCUT_REFRESH_ALT: &str = "<Control>r";
+const SHORTCUT_SHORTCUTS: &str = "<Control>question";
+const SHORTCUT_COPY: &str = "<Control>c";
+const SHORTCUT_CLOSE: &str = "Escape";
+
 /// Wait time before retrying a failed automatic TOTP refresh.
 const OTP_RETRY_DELAY: Duration = Duration::from_secs(5);
 
@@ -47,6 +55,12 @@ struct OtpSyncState {
     period_index: u64,
 }
 
+/// Pages of the main window's content stack.
+const PAGE_LOADING: &str = "loading";
+const PAGE_ERROR: &str = "error";
+const PAGE_EMPTY: &str = "empty";
+const PAGE_LIST: &str = "list";
+
 /// Widgets and state of the main window that are needed to (re)load accounts.
 #[derive(Clone)]
 struct MainView {
@@ -57,8 +71,11 @@ struct MainView {
     client: Rc<RefCell<Option<Arc<TwoFAuthClient>>>>,
     account_list: gtk::ListBox,
     search: gtk::SearchEntry,
-    status: gtk::Label,
-    retry_button: gtk::Button,
+    stack: gtk::Stack,
+    error_page: adw::StatusPage,
+    empty_page: adw::StatusPage,
+    settings_button: gtk::Button,
+    toast_overlay: adw::ToastOverlay,
     refresh_button: gtk::Button,
     loading: Rc<Cell<bool>>,
 }
@@ -66,19 +83,20 @@ struct MainView {
 impl MainView {
     /// Loads the connection, accounts and groups from the server.
     ///
-    /// Already displayed accounts stay visible while loading. If loading
-    /// fails, an error and a retry button are shown.
+    /// Already displayed accounts stay visible while loading; a failed
+    /// refresh is then reported with a toast instead of the error page.
     fn reload(&self) {
         if self.loading.replace(true) {
             return;
         }
 
         self.refresh_button.set_sensitive(false);
-        self.retry_button.set_visible(false);
 
-        self.status.remove_css_class("error");
-        self.status.set_text(&tr("Loading accounts..."));
-        self.status.set_visible(true);
+        let had_data = self.client.borrow().is_some();
+
+        if !had_data {
+            self.stack.set_visible_child_name(PAGE_LOADING);
+        }
 
         let view = self.clone();
 
@@ -95,23 +113,46 @@ impl MainView {
 
                     *view.client.borrow_mut() = Some(loaded.client);
 
-                    view.status.set_visible(false);
                     view.rebuild();
                 }
 
-                Err(error) => {
-                    let details = error.map(|error| error.message()).unwrap_or_default();
-
-                    view.status
-                        .set_text(&with_details(&tr("Could not load accounts"), &details));
-                    view.status.add_css_class("error");
-                    view.retry_button.set_visible(true);
-                }
+                Err(error) => view.show_load_error(error, had_data),
             }
 
             view.loading.set(false);
             view.refresh_button.set_sensitive(true);
         });
+    }
+
+    fn show_load_error(&self, error: Option<UiError>, had_data: bool) {
+        // An invalid token or broken stored settings cannot be fixed by
+        // retrying; offer the settings instead.
+        let needs_settings = matches!(
+            error,
+            Some(UiError::Api(ApiError::AuthenticationFailed) | UiError::Internal(_))
+        );
+
+        if had_data {
+            let toast = adw::Toast::new(&tr("Could not load accounts"));
+
+            if needs_settings {
+                toast.set_button_label(Some(&tr("Open settings")));
+                toast.set_action_name(Some("app.settings"));
+            } else {
+                toast.set_button_label(Some(&tr("Try again")));
+                toast.set_action_name(Some("win.refresh"));
+            }
+
+            self.toast_overlay.add_toast(toast);
+            return;
+        }
+
+        let details = error.map(|error| error.message()).unwrap_or_default();
+
+        self.error_page
+            .set_description(Some(&glib::markup_escape_text(&details)));
+        self.settings_button.set_visible(needs_settings);
+        self.stack.set_visible_child_name(PAGE_ERROR);
     }
 
     /// Rebuilds the account list using the current search text.
@@ -120,14 +161,30 @@ impl MainView {
             return;
         };
 
-        rebuild_account_list(
+        let search_text = self.search.text();
+
+        let has_rows = rebuild_account_list(
             &self.account_list,
             &self.accounts.borrow(),
             &self.groups.borrow(),
-            &self.search.text(),
+            &search_text,
             &self.ui_state,
             &client,
         );
+
+        if has_rows {
+            self.stack.set_visible_child_name(PAGE_LIST);
+            return;
+        }
+
+        let description = if search_text.trim().is_empty() {
+            Some(tr("Accounts are managed in the 2FAuth web interface."))
+        } else {
+            None
+        };
+
+        self.empty_page.set_description(description.as_deref());
+        self.stack.set_visible_child_name(PAGE_EMPTY);
     }
 }
 
@@ -149,6 +206,7 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     let menu = gtk::gio::Menu::new();
     menu.append(Some(&tr("Refresh")), Some("win.refresh"));
     menu.append(Some(&tr("Settings")), Some("app.settings"));
+    menu.append(Some(&tr("Keyboard shortcuts")), Some("win.shortcuts"));
     menu.append(Some(&tr("About TwoFAuth Client")), Some("win.about"));
 
     menu_button.set_menu_model(Some(&menu));
@@ -158,18 +216,6 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     search.set_placeholder_text(Some(&tr("Search accounts...")));
     search.set_hexpand(true);
 
-    let status = gtk::Label::new(Some(&tr("Loading accounts...")));
-    status.set_margin_top(24);
-    status.set_halign(gtk::Align::Start);
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    status.set_max_width_chars(50);
-
-    let retry_button = gtk::Button::with_label(&tr("Try again"));
-    retry_button.set_halign(gtk::Align::Start);
-    retry_button.set_visible(false);
-
     let account_list = gtk::ListBox::new();
     account_list.set_selection_mode(gtk::SelectionMode::Single);
     account_list.add_css_class("boxed-list");
@@ -178,6 +224,53 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     scrolled.set_vexpand(true);
     scrolled.set_child(Some(&account_list));
 
+    let spinner = gtk::Spinner::new();
+    spinner.set_spinning(true);
+    spinner.set_size_request(32, 32);
+
+    let loading_page = adw::StatusPage::builder()
+        .title(tr("Loading accounts..."))
+        .child(&spinner)
+        .build();
+
+    let retry_button = gtk::Button::with_label(&tr("Try again"));
+    retry_button.set_action_name(Some("win.refresh"));
+    retry_button.add_css_class("pill");
+    retry_button.add_css_class("suggested-action");
+
+    let settings_button = gtk::Button::with_label(&tr("Open settings"));
+    settings_button.set_action_name(Some("app.settings"));
+    settings_button.add_css_class("pill");
+    settings_button.set_visible(false);
+
+    let error_buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    error_buttons.set_halign(gtk::Align::Center);
+    error_buttons.append(&retry_button);
+    error_buttons.append(&settings_button);
+
+    let error_page = adw::StatusPage::builder()
+        .icon_name("network-error-symbolic")
+        .title(tr("Could not load accounts"))
+        .child(&error_buttons)
+        .build();
+
+    let empty_page = adw::StatusPage::builder()
+        .icon_name("system-search-symbolic")
+        .title(tr("No accounts found"))
+        .build();
+
+    for page in [&loading_page, &error_page, &empty_page] {
+        page.add_css_class("compact");
+    }
+
+    let stack = gtk::Stack::new();
+    stack.set_vexpand(true);
+    stack.add_named(&loading_page, Some(PAGE_LOADING));
+    stack.add_named(&error_page, Some(PAGE_ERROR));
+    stack.add_named(&empty_page, Some(PAGE_EMPTY));
+    stack.add_named(&scrolled, Some(PAGE_LIST));
+    stack.set_visible_child_name(PAGE_LOADING);
+
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_top(12);
     content.set_margin_bottom(12);
@@ -185,13 +278,15 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     content.set_margin_end(12);
 
     content.append(&search);
-    content.append(&status);
-    content.append(&retry_button);
-    content.append(&scrolled);
+    content.append(&stack);
+
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&content));
+    toast_overlay.set_vexpand(true);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.append(&header);
-    root.append(&content);
+    root.append(&toast_overlay);
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -208,8 +303,11 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
         client: Rc::new(RefCell::new(None)),
         account_list: account_list.clone(),
         search: search.clone(),
-        status,
-        retry_button: retry_button.clone(),
+        stack,
+        error_page,
+        empty_page,
+        settings_button,
+        toast_overlay,
         refresh_button,
         loading: Rc::new(Cell::new(false)),
     };
@@ -225,6 +323,18 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     }
 
     window.add_action(&about_action);
+
+    let shortcuts_action = gtk::gio::SimpleAction::new("shortcuts", None);
+
+    {
+        let window = window.clone();
+
+        shortcuts_action.connect_activate(move |_, _| {
+            show_shortcuts_dialog(&window);
+        });
+    }
+
+    window.add_action(&shortcuts_action);
 
     let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
 
@@ -250,16 +360,9 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     window.add_action(&search_action);
 
-    app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
-    app.set_accels_for_action("win.search", &["<Control>f"]);
-
-    {
-        let view = view.clone();
-
-        retry_button.connect_clicked(move |_| {
-            view.reload();
-        });
-    }
+    app.set_accels_for_action("win.refresh", &[SHORTCUT_REFRESH, SHORTCUT_REFRESH_ALT]);
+    app.set_accels_for_action("win.search", &[SHORTCUT_SEARCH]);
+    app.set_accels_for_action("win.shortcuts", &[SHORTCUT_SHORTCUTS]);
 
     {
         let view = view.clone();
@@ -351,7 +454,7 @@ fn rebuild_account_list(
     search_text: &str,
     ui_state: &Rc<RefCell<UiState>>,
     client: &Arc<TwoFAuthClient>,
-) {
+) -> bool {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -369,13 +472,7 @@ fn rebuild_account_list(
         .collect();
 
     if filtered_accounts.is_empty() {
-        let empty = gtk::Label::new(Some(&tr("No accounts found")));
-
-        empty.set_margin_top(24);
-        empty.set_margin_bottom(24);
-
-        list.append(&empty);
-        return;
+        return false;
     }
 
     if groups.is_empty() {
@@ -384,7 +481,7 @@ fn rebuild_account_list(
             list.append(&row);
         }
 
-        return;
+        return true;
     }
 
     for group in groups {
@@ -440,6 +537,8 @@ fn rebuild_account_list(
             !searching,
         );
     }
+
+    true
 }
 
 fn append_collapsible_group(
@@ -755,37 +854,14 @@ fn show_otp_dialog(
 
     let period = account.period.unwrap_or(30).max(1);
 
-    let dialog = adw::Window::builder()
-        .transient_for(parent)
-        .modal(true)
+    // An adaptive dialog: a regular dialog on the desktop and a bottom
+    // sheet on narrow (mobile) screens. Escape closes it.
+    let dialog = adw::Dialog::builder()
         .title(&account.service)
-        .default_width(360)
-        .default_height(if is_totp { 390 } else { 440 })
+        .content_width(360)
         .build();
 
     let header = adw::HeaderBar::new();
-
-    let close_button = gtk::Button::new();
-    close_button.set_icon_name("go-previous-symbolic");
-    close_button.set_tooltip_text(Some(&tr("Back")));
-    close_button.add_css_class("flat");
-
-    {
-        let dialog = dialog.clone();
-
-        close_button.connect_clicked(move |_| {
-            dialog.close();
-        });
-    }
-
-    header.pack_start(&close_button);
-
-    let service = gtk::Label::new(Some(&account.service));
-
-    service.add_css_class("title");
-    service.set_ellipsize(gtk::pango::EllipsizeMode::End);
-
-    header.set_title_widget(Some(&service));
 
     let account_icon = gtk::Image::from_icon_name("dialog-password-symbolic");
 
@@ -903,16 +979,21 @@ fn show_otp_dialog(
     content.append(&generate_button);
     content.append(&copy_button);
 
+    // Scrollable, so nothing is cut off on small screens, in landscape
+    // mode or with large fonts.
+    let scrolled = gtk::ScrolledWindow::new();
+    scrolled.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scrolled.set_propagate_natural_height(true);
+    scrolled.set_child(Some(&content));
+
     let toast_overlay = adw::ToastOverlay::new();
-    toast_overlay.set_child(Some(&content));
-    toast_overlay.set_vexpand(true);
+    toast_overlay.set_child(Some(&scrolled));
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let toolbar_view = adw::ToolbarView::new();
+    toolbar_view.add_top_bar(&header);
+    toolbar_view.set_content(Some(&toast_overlay));
 
-    root.append(&header);
-    root.append(&toast_overlay);
-
-    dialog.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar_view));
 
     let view = OtpView {
         client,
@@ -958,15 +1039,22 @@ fn show_otp_dialog(
         view.refresh_counter();
     }
 
+    let closed = Rc::new(Cell::new(false));
+
+    {
+        let closed = Rc::clone(&closed);
+
+        dialog.connect_closed(move |_| closed.set(true));
+    }
+
     if is_totp {
         view.request_otp();
 
-        let dialog = dialog.clone();
         let progress = progress.clone();
         let countdown_value = countdown_value.clone();
 
         glib::timeout_add_local(Duration::from_millis(250), move || {
-            if !dialog.is_visible() {
+            if closed.get() {
                 return glib::ControlFlow::Break;
             }
 
@@ -1023,45 +1111,89 @@ fn show_otp_dialog(
         });
     }
 
-    dialog.present();
+    dialog.present(Some(parent));
 }
 
-/// Escape closes the dialog, Ctrl+C copies the current code.
+/// Ctrl+C copies the current code. (Escape is handled by `adw::Dialog`.)
 ///
 /// Ctrl+C is only handled here if no focused widget (e.g. a text selection
 /// in the code label) handles it first.
-fn add_otp_dialog_shortcuts(dialog: &adw::Window, copy_button: &gtk::Button) {
+fn add_otp_dialog_shortcuts(dialog: &adw::Dialog, copy_button: &gtk::Button) {
     let controller = gtk::ShortcutController::new();
 
-    {
-        let dialog = dialog.clone();
+    let copy_button = copy_button.clone();
 
-        controller.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("Escape"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                dialog.close();
-                glib::Propagation::Stop
-            })),
-        ));
-    }
+    controller.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string(SHORTCUT_COPY),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            if !copy_button.is_sensitive() {
+                return glib::Propagation::Proceed;
+            }
 
-    {
-        let copy_button = copy_button.clone();
-
-        controller.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("<Control>c"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                if !copy_button.is_sensitive() {
-                    return glib::Propagation::Proceed;
-                }
-
-                copy_button.emit_clicked();
-                glib::Propagation::Stop
-            })),
-        ));
-    }
+            copy_button.emit_clicked();
+            glib::Propagation::Stop
+        })),
+    ));
 
     dialog.add_controller(controller);
+}
+
+/// Lists the keyboard shortcuts. Key names are localized by GTK.
+fn show_shortcuts_dialog(parent: &adw::ApplicationWindow) {
+    let main_group = adw::PreferencesGroup::builder()
+        .title(tr("Main window"))
+        .build();
+
+    main_group.add(&shortcut_row(&tr("Search accounts"), &[SHORTCUT_SEARCH]));
+    main_group.add(&shortcut_row(
+        &tr("Refresh the account list"),
+        &[SHORTCUT_REFRESH, SHORTCUT_REFRESH_ALT],
+    ));
+    main_group.add(&shortcut_row(
+        &tr("Show keyboard shortcuts"),
+        &[SHORTCUT_SHORTCUTS],
+    ));
+
+    let code_group = adw::PreferencesGroup::builder()
+        .title(tr("Code dialog"))
+        .build();
+
+    code_group.add(&shortcut_row(&tr("Copy the code"), &[SHORTCUT_COPY]));
+    code_group.add(&shortcut_row(&tr("Close the dialog"), &[SHORTCUT_CLOSE]));
+
+    let page = adw::PreferencesPage::new();
+    page.add(&main_group);
+    page.add(&code_group);
+
+    let toolbar_view = adw::ToolbarView::new();
+    toolbar_view.add_top_bar(&adw::HeaderBar::new());
+    toolbar_view.set_content(Some(&page));
+
+    let dialog = adw::Dialog::builder()
+        .title(tr("Keyboard shortcuts"))
+        .content_width(420)
+        .content_height(460)
+        .child(&toolbar_view)
+        .build();
+
+    dialog.present(Some(parent));
+}
+
+fn shortcut_row(title: &str, accelerators: &[&str]) -> adw::ActionRow {
+    let keys = accelerators
+        .iter()
+        .filter_map(|accelerator| gtk::accelerator_parse(*accelerator))
+        .map(|(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string())
+        .collect::<Vec<_>>()
+        .join(" / ");
+
+    let label = gtk::Label::new(Some(&keys));
+    label.add_css_class("dim-label");
+
+    let row = adw::ActionRow::builder().title(title).build();
+    row.add_suffix(&label);
+
+    row
 }
 
 fn is_time_based(otp_type: &str) -> bool {

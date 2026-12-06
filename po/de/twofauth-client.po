@@ -218,3 +218,33 @@ msgstr "Aktualisieren"
 
 msgid "Try again"
 msgstr "Erneut versuchen"
+
+msgid "Open settings"
+msgstr "Einstellungen öffnen"
+
+msgid "Accounts are managed in the 2FAuth web interface."
+msgstr "Konten werden in der 2FAuth-Weboberfläche verwaltet."
+
+msgid "Keyboard shortcuts"
+msgstr "Tastenkürzel"
+
+msgid "Main window"
+msgstr "Hauptfenster"
+
+msgid "Search accounts"
+msgstr "Konten durchsuchen"
+
+msgid "Refresh the account list"
+msgstr "Kontoliste aktualisieren"
+
+msgid "Show keyboard shortcuts"
+msgstr "Tastenkürzel anzeigen"
+
+msgid "Code dialog"
+msgstr "Code-Dialog"
+
+msgid "Copy the code"
+msgstr "Code kopieren"
+
+msgid "Close the dialog"
+msgstr "Dialog schließen"

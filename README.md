@@ -55,6 +55,7 @@ read-oriented desktop client for existing 2FAuth installations.
 | --- | --- |
 | `Ctrl+F` | Search accounts |
 | `F5` / `Ctrl+R` | Refresh the account list |
+| `Ctrl+?` | Show keyboard shortcuts |
 | `Ctrl+C` | Copy the code (in the code dialog) |
 | `Esc` | Close the code dialog |
 

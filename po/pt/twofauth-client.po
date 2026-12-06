@@ -204,3 +204,33 @@ msgstr "Atualizar"
 
 msgid "Try again"
 msgstr "Tentar novamente"
+
+msgid "Open settings"
+msgstr "Abrir definições"
+
+msgid "Accounts are managed in the 2FAuth web interface."
+msgstr "As contas são geridas na interface web do 2FAuth."
+
+msgid "Keyboard shortcuts"
+msgstr "Atalhos de teclado"
+
+msgid "Main window"
+msgstr "Janela principal"
+
+msgid "Search accounts"
+msgstr "Pesquisar contas"
+
+msgid "Refresh the account list"
+msgstr "Atualizar a lista de contas"
+
+msgid "Show keyboard shortcuts"
+msgstr "Mostrar atalhos de teclado"
+
+msgid "Code dialog"
+msgstr "Janela do código"
+
+msgid "Copy the code"
+msgstr "Copiar o código"
+
+msgid "Close the dialog"
+msgstr "Fechar a janela"
