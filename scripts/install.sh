@@ -37,11 +37,13 @@ sudo install -Dm644 \
     "data/${APP_ID}.desktop" \
     "/usr/local/share/applications/${APP_ID}.desktop"
 
-echo "Installing application icon..."
+echo "Installing application icons..."
 
-sudo install -Dm644 \
-    "data/icons/hicolor/256x256/apps/${APP_ID}.png" \
-    "/usr/local/share/icons/hicolor/256x256/apps/${ICON_NAME}.png"
+for size in 16 24 32 48 64 128 256; do
+    sudo install -Dm644 \
+        "data/icons/hicolor/${size}x${size}/apps/${APP_ID}.png" \
+        "/usr/local/share/icons/hicolor/${size}x${size}/apps/${ICON_NAME}.png"
+done
 
 echo "Installing AppStream metadata..."
 

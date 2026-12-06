@@ -66,12 +66,6 @@ msgstr "Tester et enregistrer"
 msgid "Reset connection"
 msgstr "Réinitialiser la connexion"
 
-msgid "Could not load the stored access token."
-msgstr "Impossible de charger le jeton d’accès enregistré."
-
-msgid "Settings saved successfully."
-msgstr "Paramètres enregistrés avec succès."
-
 msgid "Counter"
 msgstr "Compteur"
 
@@ -192,3 +186,15 @@ msgstr "Réinitialiser la connexion ?"
 
 msgid "This removes the server address and the stored access token from this device. Your accounts on the 2FAuth server are not affected."
 msgstr "Cela supprime l’adresse du serveur et le jeton d’accès enregistré de cet appareil. Vos comptes sur le serveur 2FAuth ne sont pas affectés."
+
+msgid "Generating a code advances the HOTP counter on the server."
+msgstr "La génération d’un code incrémente le compteur HOTP sur le serveur."
+
+msgid "Generate code"
+msgstr "Générer un code"
+
+msgid "Generate new code"
+msgstr "Générer un nouveau code"
+
+msgid "Copied – clears in 30 s"
+msgstr "Copié – effacé dans 30 s"

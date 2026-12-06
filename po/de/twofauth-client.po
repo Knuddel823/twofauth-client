@@ -66,12 +66,6 @@ msgstr "Testen und speichern"
 msgid "Reset connection"
 msgstr "Verbindung zurücksetzen"
 
-msgid "Could not load the stored access token."
-msgstr "Der gespeicherte Zugriffstoken konnte nicht geladen werden."
-
-msgid "Settings saved successfully."
-msgstr "Einstellungen wurden erfolgreich gespeichert."
-
 msgid "Counter"
 msgstr "Zähler"
 
@@ -206,3 +200,15 @@ msgstr "Verbindung zurücksetzen?"
 
 msgid "This removes the server address and the stored access token from this device. Your accounts on the 2FAuth server are not affected."
 msgstr "Dadurch werden die Serveradresse und das gespeicherte Zugriffstoken von diesem Gerät entfernt. Deine Konten auf dem 2FAuth-Server bleiben unverändert."
+
+msgid "Generating a code advances the HOTP counter on the server."
+msgstr "Beim Erzeugen eines Codes wird der HOTP-Zähler auf dem Server erhöht."
+
+msgid "Generate code"
+msgstr "Code erzeugen"
+
+msgid "Generate new code"
+msgstr "Neuen Code erzeugen"
+
+msgid "Copied – clears in 30 s"
+msgstr "Kopiert – wird in 30 s gelöscht"

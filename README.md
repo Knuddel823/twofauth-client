@@ -30,9 +30,10 @@ read-oriented desktop client for existing 2FAuth installations.
 - Display existing 2FAuth accounts
 - Search accounts
 - Display TOTP codes
-- Support HOTP accounts
+- Support HOTP accounts (codes are generated on request only)
+- Support Steam Guard (steamtotp) accounts
 - Synchronize TOTP countdowns with the 2FAuth server time
-- Copy OTP codes to the clipboard
+- Copy OTP codes to the clipboard; copied codes are cleared after 30 seconds
 - Display account icons from 2FAuth
 - Cache account icons locally
 - Display accounts by 2FAuth group
@@ -53,6 +54,10 @@ TwoFAuth Client currently has a deliberately limited scope.
 
 The application retrieves existing account information and OTP codes
 from 2FAuth. It does **not** create, modify or delete 2FAuth accounts.
+
+The only server-side change is inherent to HOTP: every generated HOTP
+code advances the account's counter on the server. HOTP codes are
+therefore only generated when you explicitly request one.
 
 This is intentional.
 

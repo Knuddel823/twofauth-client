@@ -1,115 +1,131 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::Arc;
 
 use adw::prelude::*;
-use gdk_pixbuf::PixbufLoader;
+use gdk_pixbuf::{Pixbuf, PixbufLoader};
 use gtk::glib;
 
 use crate::api::client::TwoFAuthClient;
-use crate::api::runtime::runtime;
-use crate::storage::config::load_config;
-use crate::storage::keyring::load_token;
+use crate::api::runtime::{run, run_blocking};
 
 const CACHE_DIR_NAME: &str = "twofauth-client";
 const ICON_CACHE_DIR_NAME: &str = "icons";
 
-enum IconResult {
-    Success(Vec<u8>),
-    Error,
+/// In-memory state of an icon for the lifetime of the process.
+enum IconState {
+    /// The icon is decoded and ready to use.
+    Loaded(Pixbuf),
+    /// Loading failed; don't try again until the app restarts.
+    Failed,
+    /// A load is in flight; these images get the result once it finishes.
+    Pending(Vec<glib::WeakRef<gtk::Image>>),
 }
 
-pub fn load_account_icon(image: &gtk::Image, icon_name: Option<String>) {
-    let Some(icon_name) = icon_name else {
+thread_local! {
+    // Only accessed from the GTK main thread.
+    static ICONS: RefCell<HashMap<String, IconState>> = RefCell::new(HashMap::new());
+}
+
+pub fn load_account_icon(
+    image: &gtk::Image,
+    icon_name: Option<&str>,
+    client: &Arc<TwoFAuthClient>,
+) {
+    let Some(icon_name) = icon_name.map(str::trim).filter(|name| !name.is_empty()) else {
         set_fallback_icon(image);
         return;
     };
 
-    let icon_name = icon_name.trim().to_string();
+    let start_load = ICONS.with_borrow_mut(|icons| match icons.get_mut(icon_name) {
+        Some(IconState::Loaded(pixbuf)) => {
+            image.set_from_pixbuf(Some(pixbuf));
+            false
+        }
+        Some(IconState::Failed) => {
+            set_fallback_icon(image);
+            false
+        }
+        Some(IconState::Pending(waiting)) => {
+            waiting.push(image.downgrade());
+            false
+        }
+        None => {
+            icons.insert(
+                icon_name.to_string(),
+                IconState::Pending(vec![image.downgrade()]),
+            );
+            true
+        }
+    });
 
-    if icon_name.is_empty() {
-        set_fallback_icon(image);
-        return;
+    if start_load {
+        let icon_name = icon_name.to_string();
+        let client = Arc::clone(client);
+
+        glib::spawn_future_local(async move {
+            let pixbuf = fetch_icon_bytes(icon_name.clone(), client)
+                .await
+                .and_then(|bytes| decode_icon(&bytes));
+
+            let waiting = ICONS.with_borrow_mut(|icons| {
+                let state = match &pixbuf {
+                    Some(pixbuf) => IconState::Loaded(pixbuf.clone()),
+                    None => IconState::Failed,
+                };
+
+                match icons.insert(icon_name, state) {
+                    Some(IconState::Pending(waiting)) => waiting,
+                    _ => Vec::new(),
+                }
+            });
+
+            for image in waiting.iter().filter_map(glib::WeakRef::upgrade) {
+                match &pixbuf {
+                    Some(pixbuf) => image.set_from_pixbuf(Some(pixbuf)),
+                    None => set_fallback_icon(&image),
+                }
+            }
+        });
+    }
+}
+
+/// Returns the icon bytes from the disk cache, or downloads and caches them.
+async fn fetch_icon_bytes(icon_name: String, client: Arc<TwoFAuthClient>) -> Option<Vec<u8>> {
+    let cache_path = icon_cache_path(&icon_name)?;
+
+    let cached = {
+        let cache_path = cache_path.clone();
+        run_blocking(move || fs::read(cache_path).ok().filter(|bytes| !bytes.is_empty()))
+            .await
+            .flatten()
+    };
+
+    if cached.is_some() {
+        return cached;
     }
 
-    let (sender, receiver) = mpsc::channel::<IconResult>();
+    let bytes = run(async move { client.get_icon(&icon_name).await.ok() })
+        .await
+        .flatten()
+        .filter(|bytes| !bytes.is_empty())?;
 
-    std::thread::spawn(move || {
-        let cache_path = match icon_cache_path(&icon_name) {
-            Some(path) => path,
-            None => {
-                let _ = sender.send(IconResult::Error);
-                return;
-            }
-        };
+    let bytes_for_cache = bytes.clone();
 
-        if let Ok(bytes) = fs::read(&cache_path) {
-            if !bytes.is_empty() {
-                let _ = sender.send(IconResult::Success(bytes));
-                return;
-            }
+    run_blocking(move || {
+        if let Err(error) = save_icon_to_cache(&cache_path, &bytes_for_cache) {
+            eprintln!(
+                "Could not write icon cache {}: {}",
+                cache_path.display(),
+                error
+            );
         }
+    })
+    .await;
 
-        let config = match load_config() {
-            Ok(config) => config,
-            Err(_) => {
-                let _ = sender.send(IconResult::Error);
-                return;
-            }
-        };
-
-        let token = load_token().unwrap_or_default();
-
-        let result = runtime().block_on(async {
-            let client = TwoFAuthClient::new(config.server_url, token, config.allow_insecure_http)?;
-
-            client.get_icon(&icon_name).await
-        });
-
-        match result {
-            Ok(bytes) => {
-                if !bytes.is_empty() {
-                    let _ = save_icon_to_cache(&cache_path, &bytes);
-                    let _ = sender.send(IconResult::Success(bytes));
-                } else {
-                    let _ = sender.send(IconResult::Error);
-                }
-            }
-
-            Err(_) => {
-                let _ = sender.send(IconResult::Error);
-            }
-        }
-    });
-
-    let image = image.clone();
-
-    glib::timeout_add_local(Duration::from_millis(50), move || {
-        match receiver.try_recv() {
-            Ok(IconResult::Success(bytes)) => {
-                if let Some(pixbuf) = decode_icon(&bytes) {
-                    image.set_from_pixbuf(Some(&pixbuf));
-                } else {
-                    set_fallback_icon(&image);
-                }
-
-                glib::ControlFlow::Break
-            }
-
-            Ok(IconResult::Error) => {
-                set_fallback_icon(&image);
-                glib::ControlFlow::Break
-            }
-
-            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-
-            Err(mpsc::TryRecvError::Disconnected) => {
-                set_fallback_icon(&image);
-                glib::ControlFlow::Break
-            }
-        }
-    });
+    Some(bytes)
 }
 
 fn icon_cache_path(icon_name: &str) -> Option<PathBuf> {
@@ -136,7 +152,7 @@ fn save_icon_to_cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::write(path, bytes)
 }
 
-fn decode_icon(bytes: &[u8]) -> Option<gdk_pixbuf::Pixbuf> {
+fn decode_icon(bytes: &[u8]) -> Option<Pixbuf> {
     let loader = PixbufLoader::new();
 
     if loader.write(bytes).is_err() {

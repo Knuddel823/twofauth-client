@@ -61,9 +61,11 @@ for lang in "${LANGUAGES[@]}"; do
         "$BUILD_ROOT/usr/share/locale/${lang}/LC_MESSAGES/twofauth-client.mo"
 done
 
-install -Dm644 \
-    "data/icons/hicolor/256x256/apps/${APP_ID}.png" \
-    "$BUILD_ROOT/usr/share/icons/hicolor/256x256/apps/${ICON_NAME}.png"
+for size in 16 24 32 48 64 128 256; do
+    install -Dm644 \
+        "data/icons/hicolor/${size}x${size}/apps/${APP_ID}.png" \
+        "$BUILD_ROOT/usr/share/icons/hicolor/${size}x${size}/apps/${ICON_NAME}.png"
+done
 
 cat > "$BUILD_ROOT/DEBIAN/control" <<EOFCONTROL
 Package: ${PACKAGE_NAME}

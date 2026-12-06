@@ -52,6 +52,10 @@ impl Error for ApiError {
 pub struct OtpResponse {
     pub password: String,
 
+    /// HOTP counter reported by the server after generating the code.
+    #[serde(default)]
+    pub counter: Option<u64>,
+
     #[serde(skip)]
     pub server_time: Option<SystemTime>,
 }

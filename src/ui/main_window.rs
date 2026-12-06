@@ -1,37 +1,44 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use adw::prelude::*;
 use gtk::glib;
 
 use crate::api::client::{ApiError, OtpResponse, TwoFAuthClient};
-use crate::api::runtime::runtime;
+use crate::api::runtime::{run, run_blocking};
 use crate::i18n::{api_error_message, tr};
 use crate::models::account::TwoFAccount;
 use crate::models::group::TwoFGroup;
 use crate::storage::config::load_config;
 use crate::storage::keyring::load_token;
 use crate::storage::ui_state::{UiState, load_ui_state, save_ui_state};
+use crate::ui::clipboard::copy_secret;
+use crate::ui::connection::with_details;
 use crate::ui::icon_loader::load_account_icon;
+
+/// Wait time before retrying a failed automatic TOTP refresh.
+const OTP_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 enum UiError {
     Api(ApiError),
     Internal(String),
 }
 
-enum LoadResult {
-    Success {
-        accounts: Vec<TwoFAccount>,
-        groups: Vec<TwoFGroup>,
-    },
-    Error(UiError),
+impl UiError {
+    fn message(&self) -> String {
+        match self {
+            Self::Api(error) => api_error_message(error),
+            Self::Internal(error) => error.clone(),
+        }
+    }
 }
 
-enum OtpResult {
-    Success(OtpResponse),
-    Error(UiError),
+struct LoadedData {
+    client: Arc<TwoFAuthClient>,
+    accounts: Vec<TwoFAccount>,
+    groups: Vec<TwoFGroup>,
 }
 
 struct OtpSyncState {
@@ -118,111 +125,78 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     let ui_state: Rc<RefCell<UiState>> = Rc::new(RefCell::new(load_ui_state().unwrap_or_default()));
 
+    // Set once the connection is established; shared by all requests of this window.
+    let client: Rc<RefCell<Option<Arc<TwoFAuthClient>>>> = Rc::new(RefCell::new(None));
+
     {
         let accounts = Rc::clone(&accounts);
         let groups = Rc::clone(&groups);
         let ui_state = Rc::clone(&ui_state);
+        let client = Rc::clone(&client);
         let account_list = account_list.clone();
 
         search.connect_search_changed(move |search| {
+            let Some(client) = client.borrow().clone() else {
+                return;
+            };
+
             rebuild_account_list(
                 &account_list,
                 &accounts.borrow(),
                 &groups.borrow(),
                 &search.text(),
                 &ui_state,
+                &client,
             );
         });
     }
 
     {
         let accounts = Rc::clone(&accounts);
+        let client = Rc::clone(&client);
         let window = window.clone();
 
         account_list.connect_row_activated(move |_list, row| {
-            let account_id = match row.widget_name().as_str().parse::<u64>() {
-                Ok(id) => id,
-                Err(_) => return,
+            let Ok(account_id) = row.widget_name().as_str().parse::<u64>() else {
+                return;
             };
 
-            let account = {
-                accounts
-                    .borrow()
-                    .iter()
-                    .find(|account| account.id == account_id)
-                    .cloned()
+            let Some(client) = client.borrow().clone() else {
+                return;
             };
+
+            let account = accounts
+                .borrow()
+                .iter()
+                .find(|account| account.id == account_id)
+                .cloned();
 
             if let Some(account) = account {
-                show_otp_dialog(&window, account);
+                show_otp_dialog(&window, account, client, Rc::clone(&accounts));
             }
         });
     }
-
-    let (sender, receiver) = mpsc::channel::<LoadResult>();
-
-    std::thread::spawn(move || {
-        let config = match load_config() {
-            Ok(config) => config,
-
-            Err(error) => {
-                let _ = sender.send(LoadResult::Error(UiError::Internal(error.to_string())));
-                return;
-            }
-        };
-
-        let token = match load_token() {
-            Ok(token) => token,
-
-            Err(error) => {
-                let _ = sender.send(LoadResult::Error(UiError::Internal(error.to_string())));
-                return;
-            }
-        };
-
-        let server_url = config.server_url;
-        let allow_insecure_http = config.allow_insecure_http;
-
-        let result = runtime().block_on(async {
-            let client = TwoFAuthClient::new(server_url, token, allow_insecure_http)?;
-
-            let accounts = client.get_accounts().await?;
-
-            let groups = client.get_groups().await.unwrap_or_default();
-
-            Ok::<_, ApiError>((accounts, groups))
-        });
-
-        match result {
-            Ok((accounts, groups)) => {
-                let _ = sender.send(LoadResult::Success { accounts, groups });
-            }
-
-            Err(error) => {
-                let _ = sender.send(LoadResult::Error(UiError::Api(error)));
-            }
-        }
-    });
 
     {
         let accounts = Rc::clone(&accounts);
         let groups = Rc::clone(&groups);
         let ui_state = Rc::clone(&ui_state);
+        let client = Rc::clone(&client);
         let account_list = account_list.clone();
         let status = status.clone();
 
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            match receiver.try_recv() {
-                Ok(LoadResult::Success {
-                    accounts: loaded_accounts,
-                    groups: loaded_groups,
-                }) => {
-                    *accounts.borrow_mut() = loaded_accounts;
+        glib::spawn_future_local(async move {
+            match load_accounts().await {
+                Ok(loaded) => {
+                    *accounts.borrow_mut() = loaded.accounts;
 
-                    *groups.borrow_mut() = loaded_groups
+                    *groups.borrow_mut() = loaded
+                        .groups
                         .into_iter()
                         .filter(|group| group.id != 0)
                         .collect();
+
+                    *client.borrow_mut() = Some(Arc::clone(&loaded.client));
 
                     status.remove_css_class("error");
                     status.set_visible(false);
@@ -233,30 +207,15 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
                         &groups.borrow(),
                         "",
                         &ui_state,
+                        &loaded.client,
                     );
-
-                    glib::ControlFlow::Break
                 }
 
-                Ok(LoadResult::Error(error)) => {
-                    let message = match error {
-                        UiError::Api(error) => api_error_message(&error),
-                        UiError::Internal(error) => error,
-                    };
+                Err(error) => {
+                    let details = error.map(|error| error.message()).unwrap_or_default();
 
-                    status.set_text(&format!("{}\n{}", tr("Could not load accounts"), message));
+                    status.set_text(&with_details(&tr("Could not load accounts"), &details));
                     status.add_css_class("error");
-
-                    glib::ControlFlow::Break
-                }
-
-                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    status.set_text(&tr("Could not load accounts"));
-                    status.add_css_class("error");
-
-                    glib::ControlFlow::Break
                 }
             }
         });
@@ -265,12 +224,57 @@ pub fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
     window
 }
 
+/// Builds a client from the stored configuration and keyring token.
+///
+/// This does blocking I/O and must not run on the GTK main thread.
+fn connect_with_stored_settings() -> Result<TwoFAuthClient, UiError> {
+    let config = load_config().map_err(|error| UiError::Internal(error.to_string()))?;
+
+    let token = load_token().map_err(|error| UiError::Internal(error.to_string()))?;
+
+    TwoFAuthClient::new(config.server_url, token, config.allow_insecure_http).map_err(UiError::Api)
+}
+
+/// Loads the connection, accounts and groups.
+///
+/// `Err(None)` means the background task failed unexpectedly.
+async fn load_accounts() -> Result<LoadedData, Option<UiError>> {
+    let client = run_blocking(connect_with_stored_settings)
+        .await
+        .ok_or(None)?
+        .map_err(Some)?;
+
+    let client = Arc::new(client);
+
+    let (accounts, groups) = {
+        let client = Arc::clone(&client);
+
+        run(async move {
+            let accounts = client.get_accounts().await?;
+
+            let groups = client.get_groups().await.unwrap_or_default();
+
+            Ok::<_, ApiError>((accounts, groups))
+        })
+        .await
+        .ok_or(None)?
+        .map_err(|error| Some(UiError::Api(error)))?
+    };
+
+    Ok(LoadedData {
+        client,
+        accounts,
+        groups,
+    })
+}
+
 fn rebuild_account_list(
     list: &gtk::ListBox,
     accounts: &[TwoFAccount],
     groups: &[TwoFGroup],
     search_text: &str,
     ui_state: &Rc<RefCell<UiState>>,
+    client: &Arc<TwoFAuthClient>,
 ) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
@@ -300,7 +304,7 @@ fn rebuild_account_list(
 
     if groups.is_empty() {
         for account in filtered_accounts {
-            let row = build_account_row(account);
+            let row = build_account_row(account, client);
             list.append(&row);
         }
 
@@ -330,7 +334,7 @@ fn rebuild_account_list(
             list,
             &group.name,
             count,
-            grouped_accounts,
+            build_account_rows(&grouped_accounts, client),
             Some(group.id),
             ui_state,
             !searching,
@@ -354,7 +358,7 @@ fn rebuild_account_list(
             list,
             &tr("Without group"),
             ungrouped_accounts.len() as u64,
-            ungrouped_accounts,
+            build_account_rows(&ungrouped_accounts, client),
             None,
             ui_state,
             !searching,
@@ -366,7 +370,7 @@ fn append_collapsible_group(
     list: &gtk::ListBox,
     name: &str,
     count: u64,
-    accounts: Vec<&TwoFAccount>,
+    account_rows: Vec<gtk::ListBoxRow>,
     group_id: Option<u64>,
     ui_state: &Rc<RefCell<UiState>>,
     remember_state: bool,
@@ -420,8 +424,6 @@ fn append_collapsible_group(
 
     list.append(&header_row);
 
-    let account_rows: Vec<gtk::ListBoxRow> = accounts.into_iter().map(build_account_row).collect();
-
     for row in &account_rows {
         row.set_visible(!initially_collapsed);
         list.append(row);
@@ -431,8 +433,6 @@ fn append_collapsible_group(
         let expanded = Rc::clone(&expanded);
         let arrow = arrow.clone();
         let ui_state = Rc::clone(ui_state);
-
-        let account_rows: Vec<gtk::ListBoxRow> = account_rows.iter().cloned().collect();
 
         group_button.connect_clicked(move |_| {
             let new_state = !expanded.get();
@@ -471,7 +471,17 @@ fn append_collapsible_group(
     }
 }
 
-fn build_account_row(account: &TwoFAccount) -> gtk::ListBoxRow {
+fn build_account_rows(
+    accounts: &[&TwoFAccount],
+    client: &Arc<TwoFAuthClient>,
+) -> Vec<gtk::ListBoxRow> {
+    accounts
+        .iter()
+        .map(|account| build_account_row(account, client))
+        .collect()
+}
+
+fn build_account_row(account: &TwoFAccount, client: &Arc<TwoFAuthClient>) -> gtk::ListBoxRow {
     let icon = gtk::Image::from_icon_name("dialog-password-symbolic");
 
     icon.set_pixel_size(32);
@@ -479,7 +489,7 @@ fn build_account_row(account: &TwoFAccount) -> gtk::ListBoxRow {
     icon.set_halign(gtk::Align::Center);
     icon.set_valign(gtk::Align::Center);
 
-    load_account_icon(&icon, account.icon.clone());
+    load_account_icon(&icon, account.icon.as_deref(), client);
 
     let service = gtk::Label::new(Some(&account.service));
 
@@ -524,7 +534,104 @@ fn build_account_row(account: &TwoFAccount) -> gtk::ListBoxRow {
     row
 }
 
-fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
+/// Widgets and state of an open OTP dialog.
+#[derive(Clone)]
+struct OtpView {
+    client: Arc<TwoFAuthClient>,
+    account_id: u64,
+    digits: u32,
+    period: u32,
+    code_label: gtk::Label,
+    copy_button: gtk::Button,
+    generate_button: gtk::Button,
+    counter_label: gtk::Label,
+    accounts: Rc<RefCell<Vec<TwoFAccount>>>,
+    raw_code: Rc<RefCell<String>>,
+    sync_state: Rc<RefCell<Option<OtpSyncState>>>,
+    request_in_progress: Rc<Cell<bool>>,
+    retry_after: Rc<Cell<Option<Instant>>>,
+}
+
+impl OtpView {
+    fn request_otp(&self) {
+        if self.request_in_progress.replace(true) {
+            return;
+        }
+
+        self.generate_button.set_sensitive(false);
+
+        let view = self.clone();
+
+        glib::spawn_future_local(async move {
+            let client = Arc::clone(&view.client);
+            let account_id = view.account_id;
+
+            let result = run(async move { client.get_otp(account_id).await }).await;
+
+            match result {
+                Some(Ok(response)) => view.show_code(response),
+                Some(Err(error)) => view.show_error(&api_error_message(&error)),
+                None => view.show_error(""),
+            }
+
+            view.request_in_progress.set(false);
+            view.generate_button.set_sensitive(true);
+        });
+    }
+
+    fn show_code(&self, response: OtpResponse) {
+        self.code_label
+            .set_text(&format_otp(&response.password, self.digits));
+
+        *self.raw_code.borrow_mut() = response.password;
+
+        self.copy_button.set_sensitive(true);
+        self.retry_after.set(None);
+
+        if let Some(counter) = response.counter {
+            self.counter_label
+                .set_text(&format!("{}: {}", tr("Counter"), counter));
+
+            if let Some(account) = self
+                .accounts
+                .borrow_mut()
+                .iter_mut()
+                .find(|account| account.id == self.account_id)
+            {
+                account.counter = Some(counter);
+            }
+        }
+
+        let server_time = response.server_time.unwrap_or_else(SystemTime::now);
+
+        let period_index = server_time
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() / u64::from(self.period))
+            .unwrap_or(0);
+
+        *self.sync_state.borrow_mut() = Some(OtpSyncState {
+            server_time,
+            received_at: Instant::now(),
+            period_index,
+        });
+    }
+
+    fn show_error(&self, details: &str) {
+        self.code_label
+            .set_text(&with_details(&tr("Could not load code"), details));
+
+        self.raw_code.borrow_mut().clear();
+        self.copy_button.set_sensitive(false);
+        self.retry_after.set(Some(Instant::now() + OTP_RETRY_DELAY));
+    }
+}
+
+fn show_otp_dialog(
+    parent: &adw::ApplicationWindow,
+    account: TwoFAccount,
+    client: Arc<TwoFAuthClient>,
+    accounts: Rc<RefCell<Vec<TwoFAccount>>>,
+) {
     let otp_type = account.otp_type.to_lowercase();
 
     let is_totp = is_time_based(&otp_type);
@@ -538,7 +645,7 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
         .modal(true)
         .title(&account.service)
         .default_width(360)
-        .default_height(390)
+        .default_height(if is_totp { 390 } else { 440 })
         .build();
 
     let header = adw::HeaderBar::new();
@@ -570,7 +677,7 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
     account_icon.set_pixel_size(48);
     account_icon.set_size_request(56, 56);
 
-    load_account_icon(&account_icon, account.icon.clone());
+    load_account_icon(&account_icon, account.icon.as_deref(), &client);
 
     let account_name = gtk::Label::new(Some(&account.account));
 
@@ -586,10 +693,20 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
 
     details.add_css_class("dim-label");
 
-    let otp_label = gtk::Label::new(Some(&tr("Loading code...")));
+    // HOTP codes are only generated on request, because every generated
+    // code advances the counter on the server.
+    let initial_code_text = if is_totp {
+        tr("Loading code...")
+    } else {
+        "–".to_string()
+    };
 
-    otp_label.add_css_class("title-1");
-    otp_label.set_selectable(true);
+    let code_label = gtk::Label::new(Some(&initial_code_text));
+
+    code_label.add_css_class("title-1");
+    code_label.set_selectable(true);
+    code_label.set_wrap(true);
+    code_label.set_justify(gtk::Justification::Center);
 
     let progress = gtk::ProgressBar::new();
 
@@ -630,10 +747,28 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
         }
     }
 
+    let hotp_hint = gtk::Label::new(Some(&tr(
+        "Generating a code advances the HOTP counter on the server.",
+    )));
+
+    hotp_hint.add_css_class("dim-label");
+    hotp_hint.add_css_class("caption");
+    hotp_hint.set_wrap(true);
+    hotp_hint.set_justify(gtk::Justification::Center);
+    hotp_hint.set_visible(!is_totp);
+
+    let generate_button = gtk::Button::with_label(&tr("Generate code"));
+
+    generate_button.add_css_class("suggested-action");
+    generate_button.set_visible(!is_totp);
+
     let copy_button = gtk::Button::with_label(&tr("Copy"));
 
     copy_button.set_sensitive(false);
-    copy_button.add_css_class("suggested-action");
+
+    if is_totp {
+        copy_button.add_css_class("suggested-action");
+    }
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
 
@@ -645,64 +780,68 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
     content.append(&account_icon);
     content.append(&account_name);
     content.append(&details);
-    content.append(&otp_label);
+    content.append(&code_label);
     content.append(&progress);
     content.append(&countdown_box);
     content.append(&counter_label);
+    content.append(&hotp_hint);
+    content.append(&generate_button);
     content.append(&copy_button);
+
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&content));
+    toast_overlay.set_vexpand(true);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
     root.append(&header);
-    root.append(&content);
+    root.append(&toast_overlay);
 
     dialog.set_content(Some(&root));
 
-    let raw_code = Rc::new(RefCell::new(String::new()));
-
-    let sync_state: Rc<RefCell<Option<OtpSyncState>>> = Rc::new(RefCell::new(None));
-
-    let request_in_progress = Rc::new(Cell::new(false));
+    let view = OtpView {
+        client,
+        account_id: account.id,
+        digits,
+        period,
+        code_label,
+        copy_button: copy_button.clone(),
+        generate_button: generate_button.clone(),
+        counter_label,
+        accounts,
+        raw_code: Rc::new(RefCell::new(String::new())),
+        sync_state: Rc::new(RefCell::new(None)),
+        request_in_progress: Rc::new(Cell::new(false)),
+        retry_after: Rc::new(Cell::new(None)),
+    };
 
     {
-        let raw_code = Rc::clone(&raw_code);
+        let raw_code = Rc::clone(&view.raw_code);
 
         copy_button.connect_clicked(move |_| {
             let code = raw_code.borrow();
 
-            if !code.is_empty() {
-                if let Some(display) = gtk::gdk::Display::default() {
-                    display.clipboard().set_text(&code);
-                }
+            if !code.is_empty() && copy_secret(&code) {
+                toast_overlay.add_toast(adw::Toast::new(&tr("Copied – clears in 30 s")));
             }
         });
     }
 
-    request_otp(
-        account.id,
-        digits,
-        period,
-        &otp_label,
-        &copy_button,
-        &raw_code,
-        &sync_state,
-        &request_in_progress,
-    );
+    {
+        let view = view.clone();
+
+        generate_button.connect_clicked(move |button| {
+            view.request_otp();
+            button.set_label(&tr("Generate new code"));
+        });
+    }
 
     if is_totp {
+        view.request_otp();
+
         let dialog = dialog.clone();
-        let otp_label = otp_label.clone();
-        let copy_button = copy_button.clone();
         let progress = progress.clone();
         let countdown_value = countdown_value.clone();
-
-        let raw_code = Rc::clone(&raw_code);
-
-        let sync_state = Rc::clone(&sync_state);
-
-        let request_in_progress = Rc::clone(&request_in_progress);
-
-        let account_id = account.id;
 
         glib::timeout_add_local(Duration::from_millis(250), move || {
             if !dialog.is_visible() {
@@ -711,7 +850,7 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
 
             let mut should_refresh = false;
 
-            if let Some(state) = sync_state.borrow().as_ref() {
+            if let Some(state) = view.sync_state.borrow().as_ref() {
                 let elapsed = state.received_at.elapsed();
 
                 let current_server_time = state
@@ -722,7 +861,7 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
                 if let Ok(since_epoch) = current_server_time.duration_since(UNIX_EPOCH) {
                     let server_seconds = since_epoch.as_secs_f64();
 
-                    let period_f64 = period as f64;
+                    let period_f64 = f64::from(period);
 
                     let position = server_seconds % period_f64;
 
@@ -744,17 +883,18 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
                 }
             }
 
-            if should_refresh && !request_in_progress.get() {
-                request_otp(
-                    account_id,
-                    digits,
-                    period,
-                    &otp_label,
-                    &copy_button,
-                    &raw_code,
-                    &sync_state,
-                    &request_in_progress,
-                );
+            // The initial request failed: keep retrying until a code arrives.
+            if view.sync_state.borrow().is_none() && view.retry_after.get().is_some() {
+                should_refresh = true;
+            }
+
+            let retry_allowed = view
+                .retry_after
+                .get()
+                .is_none_or(|retry_after| Instant::now() >= retry_after);
+
+            if should_refresh && retry_allowed {
+                view.request_otp();
             }
 
             glib::ControlFlow::Continue
@@ -762,134 +902,6 @@ fn show_otp_dialog(parent: &adw::ApplicationWindow, account: TwoFAccount) {
     }
 
     dialog.present();
-}
-
-fn request_otp(
-    account_id: u64,
-    digits: u32,
-    period: u32,
-    otp_label: &gtk::Label,
-    copy_button: &gtk::Button,
-    raw_code: &Rc<RefCell<String>>,
-    sync_state: &Rc<RefCell<Option<OtpSyncState>>>,
-    request_in_progress: &Rc<Cell<bool>>,
-) {
-    if request_in_progress.get() {
-        return;
-    }
-
-    request_in_progress.set(true);
-
-    let (sender, receiver) = mpsc::channel::<OtpResult>();
-
-    std::thread::spawn(move || {
-        let config = match load_config() {
-            Ok(config) => config,
-
-            Err(error) => {
-                let _ = sender.send(OtpResult::Error(UiError::Internal(error.to_string())));
-
-                return;
-            }
-        };
-
-        let token = match load_token() {
-            Ok(token) => token,
-
-            Err(error) => {
-                let _ = sender.send(OtpResult::Error(UiError::Internal(error.to_string())));
-
-                return;
-            }
-        };
-
-        let server_url = config.server_url;
-        let allow_insecure_http = config.allow_insecure_http;
-
-        let result = runtime().block_on(async {
-            let client = TwoFAuthClient::new(server_url, token, allow_insecure_http)?;
-
-            client.get_otp(account_id).await
-        });
-
-        match result {
-            Ok(response) => {
-                let _ = sender.send(OtpResult::Success(response));
-            }
-
-            Err(error) => {
-                let _ = sender.send(OtpResult::Error(UiError::Api(error)));
-            }
-        }
-    });
-
-    let otp_label = otp_label.clone();
-
-    let copy_button = copy_button.clone();
-
-    let raw_code = Rc::clone(raw_code);
-
-    let sync_state = Rc::clone(sync_state);
-
-    let request_in_progress = Rc::clone(request_in_progress);
-
-    glib::timeout_add_local(Duration::from_millis(100), move || {
-        match receiver.try_recv() {
-            Ok(OtpResult::Success(response)) => {
-                let formatted = format_otp(&response.password, digits);
-
-                *raw_code.borrow_mut() = response.password;
-
-                otp_label.set_text(&formatted);
-
-                copy_button.set_sensitive(true);
-
-                let server_time = response.server_time.unwrap_or_else(SystemTime::now);
-
-                let period_index = server_time
-                    .duration_since(UNIX_EPOCH)
-                    .map(|duration| duration.as_secs() / period as u64)
-                    .unwrap_or(0);
-
-                *sync_state.borrow_mut() = Some(OtpSyncState {
-                    server_time,
-                    received_at: Instant::now(),
-                    period_index,
-                });
-
-                request_in_progress.set(false);
-
-                glib::ControlFlow::Break
-            }
-
-            Ok(OtpResult::Error(error)) => {
-                let message = match error {
-                    UiError::Api(error) => api_error_message(&error),
-                    UiError::Internal(error) => error,
-                };
-
-                otp_label.set_text(&format!("{}\n{}", tr("Could not load code"), message));
-
-                copy_button.set_sensitive(false);
-
-                request_in_progress.set(false);
-
-                glib::ControlFlow::Break
-            }
-
-            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-
-            Err(mpsc::TryRecvError::Disconnected) => {
-                otp_label.set_text(&tr("Could not load code"));
-
-                copy_button.set_sensitive(false);
-
-                request_in_progress.set(false);
-
-                glib::ControlFlow::Break
-            }
-        }
-    });
 }
 
 fn is_time_based(otp_type: &str) -> bool {
@@ -930,7 +942,7 @@ fn show_about_dialog(parent: &adw::ApplicationWindow) {
         .application_icon("io.github.knuddel823.twofauth-client")
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("Knuddel823")
-        .comments(&tr("An unofficial native Linux desktop client for 2FAuth."))
+        .comments(tr("An unofficial native Linux desktop client for 2FAuth."))
         .copyright("© 2026 Knuddel823")
         .license_type(gtk::License::Gpl30)
         .website("https://github.com/Knuddel823/twofauth-client")

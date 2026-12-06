@@ -1,28 +1,13 @@
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::api::client::{ApiError, TwoFAuthClient};
-use crate::api::runtime::runtime;
-use crate::i18n::{api_error_message, server_url_error_message, tr};
-use crate::storage::config::{
-    AppConfig, delete_config, load_config, save_config, validate_server_url,
-};
-use crate::storage::keyring::{delete_token, load_token, save_token};
-
-enum SettingsError {
-    Api(ApiError),
-    Internal(String),
-}
-
-enum SettingsResult {
-    Success,
-    Error(SettingsError),
-}
+use crate::i18n::{server_url_error_message, tr};
+use crate::storage::config::{delete_config, load_config, validate_server_url};
+use crate::storage::keyring::delete_token;
+use crate::ui::connection::{ConnectionSettings, test_and_save_connection, with_details};
 
 pub fn build_settings_window(
     app: &adw::Application,
@@ -213,6 +198,9 @@ pub fn build_settings_window(
     }
 
     {
+        let app = app.clone();
+        let parent = parent.clone();
+        let window = window.clone();
         let server_entry = server_entry.clone();
         let token_entry = token_entry.clone();
         let language_combo = language_combo.clone();
@@ -238,125 +226,38 @@ pub fn build_settings_window(
                 return;
             }
 
-            let token = if new_token.is_empty() {
-                match load_token() {
-                    Ok(token) => token,
-
-                    Err(error) => {
-                        status.set_text(&format!(
-                            "{}\n{}",
-                            tr("Could not load the stored access token."),
-                            error
-                        ));
-
-                        status.set_visible(true);
-                        return;
-                    }
-                }
-            } else {
-                new_token.clone()
-            };
-
             save_button_for_click.set_sensitive(false);
 
             status.set_text(&tr("Testing connection..."));
             status.set_visible(true);
 
-            let (sender, receiver) = mpsc::channel::<SettingsResult>();
+            let settings = ConnectionSettings {
+                server_url,
+                new_token: (!new_token.is_empty()).then_some(new_token),
+                language,
+                allow_insecure_http,
+            };
 
-            let server_url_for_thread = server_url.clone();
-
-            let token_for_thread = token.clone();
-
-            let language_for_thread = language.clone();
-
-            let should_save_new_token = !new_token.is_empty();
-
-            std::thread::spawn(move || {
-                let result = runtime().block_on(async {
-                    let client = TwoFAuthClient::new(
-                        &server_url_for_thread,
-                        &token_for_thread,
-                        allow_insecure_http,
-                    )?;
-
-                    client.get_accounts().await
-                });
-
-                match result {
-                    Ok(_) => {
-                        let config = AppConfig::with_settings(
-                            &server_url_for_thread,
-                            &language_for_thread,
-                            allow_insecure_http,
-                        );
-
-                        if let Err(error) = save_config(&config) {
-                            let _ = sender.send(SettingsResult::Error(SettingsError::Internal(
-                                error.to_string(),
-                            )));
-
-                            return;
-                        }
-
-                        if should_save_new_token {
-                            if let Err(error) = save_token(&token_for_thread) {
-                                let _ = sender.send(SettingsResult::Error(
-                                    SettingsError::Internal(error.to_string()),
-                                ));
-
-                                return;
-                            }
-                        }
-
-                        let _ = sender.send(SettingsResult::Success);
-                    }
-
-                    Err(error) => {
-                        let _ = sender.send(SettingsResult::Error(SettingsError::Api(error)));
-                    }
-                }
-            });
-
+            let app = app.clone();
+            let parent = parent.clone();
+            let window = window.clone();
             let status = status.clone();
             let save_button = save_button_for_click.clone();
-            let token_entry = token_entry.clone();
 
-            glib::timeout_add_local(Duration::from_millis(100), move || {
-                match receiver.try_recv() {
-                    Ok(SettingsResult::Success) => {
-                        status.set_text(&tr("Settings saved successfully."));
+            glib::spawn_future_local(async move {
+                match test_and_save_connection(settings).await {
+                    Ok(()) => {
+                        // Reopen the main window so it uses the new connection.
+                        let main_window = crate::ui::main_window::build_main_window(&app);
 
-                        status.set_visible(true);
-
-                        token_entry.set_text("");
-
-                        save_button.set_sensitive(true);
-
-                        glib::ControlFlow::Break
+                        main_window.present();
+                        window.close();
+                        parent.close();
                     }
 
-                    Ok(SettingsResult::Error(error)) => {
-                        let message = match error {
-                            SettingsError::Api(error) => api_error_message(&error),
-                            SettingsError::Internal(error) => error,
-                        };
-
-                        status.set_text(&format!("{}\n{}", tr("Connection failed"), message));
-
+                    Err(message) => {
+                        status.set_text(&with_details(&tr("Connection failed"), &message));
                         save_button.set_sensitive(true);
-
-                        glib::ControlFlow::Break
-                    }
-
-                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        status.set_text(&tr("Connection failed"));
-
-                        save_button.set_sensitive(true);
-
-                        glib::ControlFlow::Break
                     }
                 }
             });
