@@ -561,6 +561,15 @@ impl OtpView {
 
         self.generate_button.set_sensitive(false);
 
+        // A HOTP code is fetched on demand, which can take a while on slow
+        // networks. Show that something is happening and do not let the
+        // previous (already used) code be copied in the meantime.
+        if self.is_hotp {
+            self.code_label.set_text(&tr("Loading code..."));
+            self.raw_code.borrow_mut().clear();
+            self.copy_button.set_sensitive(false);
+        }
+
         let view = self.clone();
 
         glib::spawn_future_local(async move {
