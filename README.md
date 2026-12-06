@@ -298,7 +298,6 @@ left untouched.
 
 Possible future improvements include:
 
-- Snap packaging
 - automated release builds (Debian package and Flatpak) with GitHub Actions
 - shared Rust core for multiple platforms
 - Windows desktop client
