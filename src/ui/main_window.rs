@@ -545,6 +545,7 @@ struct OtpView {
     copy_button: gtk::Button,
     generate_button: gtk::Button,
     counter_label: gtk::Label,
+    is_hotp: bool,
     accounts: Rc<RefCell<Vec<TwoFAccount>>>,
     raw_code: Rc<RefCell<String>>,
     sync_state: Rc<RefCell<Option<OtpSyncState>>>,
@@ -568,6 +569,8 @@ impl OtpView {
 
             let result = run(async move { client.get_otp(account_id).await }).await;
 
+            let generated = matches!(result, Some(Ok(_)));
+
             match result {
                 Some(Ok(response)) => view.show_code(response),
                 Some(Err(error)) => view.show_error(&api_error_message(&error)),
@@ -576,7 +579,48 @@ impl OtpView {
 
             view.request_in_progress.set(false);
             view.generate_button.set_sensitive(true);
+
+            if generated && view.is_hotp {
+                view.refresh_counter();
+            }
         });
+    }
+
+    /// Reads the current HOTP counter from the server without advancing it.
+    ///
+    /// The counter can change outside this client, e.g. when a code is
+    /// generated in the 2FAuth web interface.
+    fn refresh_counter(&self) {
+        let view = self.clone();
+
+        glib::spawn_future_local(async move {
+            let client = Arc::clone(&view.client);
+            let account_id = view.account_id;
+
+            let result = run(async move { client.get_account(account_id).await }).await;
+
+            if let Some(Ok(account)) = result {
+                view.set_counter(account.counter);
+            }
+        });
+    }
+
+    fn set_counter(&self, counter: Option<u64>) {
+        let Some(counter) = counter else {
+            return;
+        };
+
+        self.counter_label
+            .set_text(&format!("{}: {}", tr("Counter"), counter));
+
+        if let Some(account) = self
+            .accounts
+            .borrow_mut()
+            .iter_mut()
+            .find(|account| account.id == self.account_id)
+        {
+            account.counter = Some(counter);
+        }
     }
 
     fn show_code(&self, response: OtpResponse) {
@@ -587,20 +631,6 @@ impl OtpView {
 
         self.copy_button.set_sensitive(true);
         self.retry_after.set(None);
-
-        if let Some(counter) = response.counter {
-            self.counter_label
-                .set_text(&format!("{}: {}", tr("Counter"), counter));
-
-            if let Some(account) = self
-                .accounts
-                .borrow_mut()
-                .iter_mut()
-                .find(|account| account.id == self.account_id)
-            {
-                account.counter = Some(counter);
-            }
-        }
 
         let server_time = response.server_time.unwrap_or_else(SystemTime::now);
 
@@ -808,6 +838,7 @@ fn show_otp_dialog(
         copy_button: copy_button.clone(),
         generate_button: generate_button.clone(),
         counter_label,
+        is_hotp: !is_totp,
         accounts,
         raw_code: Rc::new(RefCell::new(String::new())),
         sync_state: Rc::new(RefCell::new(None)),
@@ -834,6 +865,10 @@ fn show_otp_dialog(
             view.request_otp();
             button.set_label(&tr("Generate new code"));
         });
+    }
+
+    if !is_totp {
+        view.refresh_counter();
     }
 
     if is_totp {

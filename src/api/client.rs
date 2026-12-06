@@ -52,10 +52,6 @@ impl Error for ApiError {
 pub struct OtpResponse {
     pub password: String,
 
-    /// HOTP counter reported by the server after generating the code.
-    #[serde(default)]
-    pub counter: Option<u64>,
-
     #[serde(skip)]
     pub server_time: Option<SystemTime>,
 }
@@ -99,6 +95,28 @@ impl TwoFAuthClient {
 
         response
             .json::<Vec<TwoFAccount>>()
+            .await
+            .map_err(ApiError::InvalidResponse)
+    }
+
+    /// Fetches a single account. This is read-only and does not advance
+    /// HOTP counters, unlike [`Self::get_otp`].
+    pub async fn get_account(&self, account_id: u64) -> Result<TwoFAccount, ApiError> {
+        let url = format!("{}/api/v1/twofaccounts/{}", self.base_url, account_id);
+
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(ApiError::ConnectionFailed)?;
+
+        check_response_status(response.status())?;
+
+        response
+            .json::<TwoFAccount>()
             .await
             .map_err(ApiError::InvalidResponse)
     }
